@@ -1,69 +1,73 @@
 #!/usr/bin/env python3
-"""Simplified Raft consensus log replication."""
-import sys, random
+"""raft_log - Simplified Raft consensus log replication."""
+import sys
 
 class LogEntry:
-    def __init__(self, term, command): self.term, self.command = term, command
+    def __init__(self, term, command, index=0):
+        self.term = term
+        self.command = command
+        self.index = index
 
 class RaftNode:
-    FOLLOWER, CANDIDATE, LEADER = 0, 1, 2
+    FOLLOWER, CANDIDATE, LEADER = "follower", "candidate", "leader"
     def __init__(self, node_id, peers):
-        self.id, self.peers = node_id, peers
-        self.state, self.term, self.voted_for = self.FOLLOWER, 0, None
-        self.log, self.commit_idx, self.applied = [], -1, -1
+        self.id = node_id
+        self.peers = peers
+        self.state = self.FOLLOWER
+        self.current_term = 0
+        self.voted_for = None
+        self.log = []
+        self.commit_index = -1
+        self.applied = []
     def start_election(self):
-        self.term += 1; self.state = self.CANDIDATE; self.voted_for = self.id
-        votes = 1
-        for p in self.peers:
-            if p.request_vote(self.term, self.id, len(self.log)-1, self._last_term()):
-                votes += 1
-        if votes > (len(self.peers) + 1) // 2: self.state = self.LEADER
-        else: self.state = self.FOLLOWER
-    def _last_term(self): return self.log[-1].term if self.log else 0
-    def request_vote(self, term, candidate_id, last_idx, last_term):
-        if term < self.term: return False
-        if term > self.term: self.term = term; self.voted_for = None; self.state = self.FOLLOWER
-        if self.voted_for in (None, candidate_id):
-            if last_term > self._last_term() or (last_term == self._last_term() and last_idx >= len(self.log)-1):
-                self.voted_for = candidate_id; return True
-        return False
-    def append_entries(self, term, entries, leader_commit):
-        if term < self.term: return False
-        self.term = term; self.state = self.FOLLOWER
-        self.log.extend(entries)
-        if leader_commit > self.commit_idx: self.commit_idx = min(leader_commit, len(self.log)-1)
+        self.current_term += 1
+        self.state = self.CANDIDATE
+        self.voted_for = self.id
+        return self.current_term
+    def become_leader(self):
+        self.state = self.LEADER
+    def append_entry(self, command):
+        entry = LogEntry(self.current_term, command, len(self.log))
+        self.log.append(entry)
+        return entry
+    def replicate_to(self, follower, entries):
+        for entry in entries:
+            if entry.index < len(follower.log):
+                if follower.log[entry.index].term != entry.term:
+                    follower.log = follower.log[:entry.index]
+                    follower.log.append(entry)
+            else:
+                follower.log.append(entry)
+            follower.current_term = max(follower.current_term, entry.term)
         return True
-    def client_request(self, command):
-        if self.state != self.LEADER: return False
-        self.log.append(LogEntry(self.term, command))
-        acks = 1
-        for p in self.peers:
-            if p.append_entries(self.term, [self.log[-1]], self.commit_idx): acks += 1
-        if acks > (len(self.peers) + 1) // 2:
-            self.commit_idx = len(self.log) - 1; return True
-        return False
+    def commit(self, index):
+        if index > self.commit_index:
+            self.commit_index = index
+            while len(self.applied) <= index:
+                self.applied.append(self.log[len(self.applied)].command)
 
-def main():
-    if len(sys.argv) < 2: print("Usage: raft_log.py <demo|test>"); return
-    if sys.argv[1] == "test":
-        nodes = [RaftNode(i, []) for i in range(3)]
-        for n in nodes: n.peers = [x for x in nodes if x is not n]
-        nodes[0].start_election()
-        assert nodes[0].state == RaftNode.LEADER
-        assert nodes[0].client_request("set x=1")
-        assert len(nodes[1].log) == 1
-        assert nodes[1].log[0].command == "set x=1"
-        nodes[0].client_request("set y=2")
-        assert nodes[0].commit_idx == 1
-        # Term check
-        assert nodes[0].term >= 1
-        print("All tests passed!")
+def test():
+    leader = RaftNode("n1", ["n2", "n3"])
+    f1 = RaftNode("n2", ["n1", "n3"])
+    f2 = RaftNode("n3", ["n1", "n2"])
+    leader.start_election()
+    leader.become_leader()
+    assert leader.state == "leader" and leader.current_term == 1
+    e1 = leader.append_entry("SET x=1")
+    e2 = leader.append_entry("SET y=2")
+    assert len(leader.log) == 2
+    leader.replicate_to(f1, leader.log)
+    leader.replicate_to(f2, leader.log)
+    assert len(f1.log) == 2 and len(f2.log) == 2
+    leader.commit(1)
+    assert leader.applied == ["SET x=1", "SET y=2"]
+    # log consistency
+    assert f1.log[0].command == "SET x=1"
+    assert f2.log[1].command == "SET y=2"
+    print("OK: raft_log")
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "test":
+        test()
     else:
-        nodes = [RaftNode(i, []) for i in range(5)]
-        for n in nodes: n.peers = [x for x in nodes if x is not n]
-        nodes[0].start_election()
-        print(f"Leader: node {nodes[0].id}, term {nodes[0].term}")
-        nodes[0].client_request("set x=42")
-        print(f"Log replicated to {sum(1 for n in nodes if len(n.log)>0)} nodes")
-
-if __name__ == "__main__": main()
+        print("Usage: raft_log.py test")

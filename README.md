@@ -1,10 +1,11 @@
-# Raft Log
+# raft-log
 
-A zero-dependency Python CLI tool.
+Simplified Raft consensus log replication.
 
 ## Usage
 
 ```bash
-python raft_log.py test
-python raft_log.py demo
+python3 raft_log.py test
 ```
+
+Zero dependencies. Python 3.8+.
